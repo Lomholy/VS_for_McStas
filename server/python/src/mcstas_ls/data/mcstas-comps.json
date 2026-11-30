@@ -1294,8 +1294,7 @@
         "parameter_comments": {
             "yheight": "Height of detector",
             "radius": "Radius of detector",
-            "nr": "Number of pixel (radial) columns",
-            "ny": "Number of pixel rows",
+            "nr": "Number of angular bins",
             "thmin": "Minimum angle covered/measured",
             "thmax": "Maximum angle covered/measured",
             "filename": "Name of file in which to store the detector image",
@@ -1309,7 +1308,6 @@
             "yheight": "m",
             "radius": "m",
             "nr": "1",
-            "ny": "1",
             "thmin": "deg",
             "thmax": "deg",
             "filename": "string",
@@ -4984,7 +4982,7 @@
             "atop": "alpha-value of top   horz. mirror",
             "abottom": "alpha-value of left  horz. mirror",
             "nhslit": "Number of horizontal channels in the guide (>= 1). (nhslit-1 horizontal dividing walls). this enables to have nslit*nhslit rectangular channels",
-            "G": "Gravitation norm. 0 value disables G effects.",
+            "G": "Gravitational acceleration along y inside the guide, e.g. -9.81. 0 disables gravity in the guide. Replaced by -9.81 when the simulation runs with -g / --gravitation.",
             "wavy": "Global guide waviness",
             "wavy_z": "Partial waviness along propagation axis",
             "wavy_tb": "Partial waviness in transverse direction for top/bottom mirrors",
@@ -7121,7 +7119,7 @@
         ],
         "parameter_defaults": {
             "filename": "0",
-            "weight_mode": -1,
+            "weight_mode": 1,
             "verbose": 0,
             "polarisationuse": 0,
             "doubleprec": 0,
@@ -15580,7 +15578,7 @@
             "sigma_abs": "Absorption cross section per unit cell at 2200 m/s. Use a negative value to inactivate it.",
             "sigma_inc": "Incoherent cross section per unit cell. Use a negative value to inactivate it.",
             "Vc": "Volume of unit cell=nb atoms per cell/density of atoms.",
-            "DW": "Global Debye-Waller factor when the 'DW' column is not available. Use 1 if included in F2",
+            "DW": "Global Debye-Waller factor when the 'DW' column is not available. Use 1 if included in F2 (as from NCrystal). Ignored for NCrystal cfg-strings",
             "weight": "Atomic/molecular weight of material.",
             "density": "Density of material. rho=density/weight/1e24*N_A.",
             "nb_atoms": "Number of sub-unit per unit cell, that is ratio of sigma for chemical formula to sigma per unit cell",
@@ -15624,6 +15622,52 @@
             "line_info": "struct",
             "line_info.type": "char",
             "line_info.dq": "AA^-1"
+        }
+    },
+    "PowderN_porous": {
+        "name": "PowderN_porous",
+        "category": "contrib",
+        "parameter_names": [
+            "pores",
+            "fill_y",
+            "fill_Vc",
+            "fill_sigma_inc",
+            "fill_sigma_abs",
+            "p_fill"
+        ],
+        "parameter_defaults": {
+            "pores": "\"NULL\"",
+            "fill_y": 0.0,
+            "fill_Vc": 0.0,
+            "fill_sigma_inc": 0.0,
+            "fill_sigma_abs": 0.0,
+            "p_fill": 0.1
+        },
+        "parameter_types": {
+            "pores": "string",
+            "fill_y": "double",
+            "fill_Vc": "double",
+            "fill_sigma_inc": "double",
+            "fill_sigma_abs": "double",
+            "p_fill": "double"
+        },
+        "parameter_comments": {
+            "pores": "Closed mesh file with the pores. \"NULL\"",
+            "fill_y": "Pores below this height (local y) hold the liquid.",
+            "fill_Vc": "Volume per formula unit of the liquid. 0",
+            "fill_sigma_inc": "Incoherent cross section per formula unit of the liquid.",
+            "fill_sigma_abs": "Absorption cross section per formula unit of the liquid at 2200 m/s.",
+            "p_fill": "Fraction of rays scattered incoherently in the liquid.",
+            "(all": "See PowderN.",
+            "See": "PowderN"
+        },
+        "parameter_units": {
+            "pores": "str",
+            "fill_y": "m",
+            "fill_Vc": "AA^3",
+            "fill_sigma_inc": "barns",
+            "fill_sigma_abs": "barns",
+            "p_fill": "1"
         }
     },
     "Powder_process": {
