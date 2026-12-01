@@ -54,6 +54,12 @@ _COMPONENT_HEAD_RE = re.compile(r"COMPONENT\s+[A-Za-z_]\w*\s*=\s*([A-Za-z_]\w*)\
 _TRAILING_WORD_RE = re.compile(r"(\w*)$")
 _TYPED_COMPONENT_HEAD_RE = re.compile(r"\bCOMPONENT\s+\w+\s*=\s*\w*$")
 _TYPED_COMPONENT_KEYWORD_RE = re.compile(r"\bCOMPONENT\s+\w*$")
+_SECTION_RE = re.compile(r"\b(?:DECLARE|USERVARS|INITIALIZE|TRACE|SAVE|FINALLY|END)\b")
+
+
+def _in_trace(before_cursor: str) -> bool:
+    sections = _SECTION_RE.findall(strip_comments_and_strings(before_cursor))
+    return bool(sections) and sections[-1] == "TRACE"
 
 
 def get_input_parameters(content: str) -> list[str]:
@@ -252,8 +258,8 @@ def build_completion_items(
             }
             for name in spec["parameter_names"]
         ]
-    elif in_component_block:
-        # A parameter value, or a component without data: the instrument's variables
+    elif in_component_block or not _in_trace(content[:offset]):
+        # A parameter value, a component without data, or outside TRACE: the instrument's variables
         aggregated = variables
     else:
         head = _snippet_head(strip_comments_and_strings(content[:offset]))

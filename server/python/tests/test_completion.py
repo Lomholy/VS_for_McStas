@@ -7,12 +7,12 @@ from mcstas_ls.completion import (
 )
 
 INSTR = """DEFINE INSTRUMENT test(a, double b=1.0, int c)
-TRACE
 DECLARE
 %{
   int foo;
   double bar = 2.0;
 %}
+TRACE
 COMPONENT origin = Arm()
 AT (0,0,0) ABSOLUTE
 COMPONENT src = Source_Maxwell_3(
@@ -47,7 +47,7 @@ def test_get_component_context_false_outside_any_component_parens():
 
 def test_build_completion_items_outside_component_block_offers_snippets_and_scope_vars():
     lines = INSTR.split("\n")
-    items = build_completion_items(INSTR, len(lines) - 1, 0)
+    items = build_completion_items(INSTR, len(lines) - 2, 0)  # start of the END line
     labels = {it["label"] for it in items}
 
     assert "Arm" in labels  # component snippet
@@ -66,8 +66,8 @@ def test_build_completion_items_inside_component_block_offers_only_its_parameter
 
 
 def test_build_completion_items_fuzzy_filters_and_preselects_the_best_match():
-    doc = "COMPONENT origin = Ar\n"
-    items = build_completion_items(doc, 0, len("COMPONENT origin = Ar"))
+    doc = "TRACE\nCOMPONENT origin = Ar\n"
+    items = build_completion_items(doc, 1, len("COMPONENT origin = Ar"))
     assert items[0]["label"] == "Arm"
     assert items[0]["preselect"] is True
 
@@ -80,31 +80,31 @@ def test_get_component_context_survives_nested_parens_in_values():
 
 
 def test_snippet_after_typed_component_head_inserts_only_the_type():
-    doc = "COMPONENT s = Sou\n"
-    items = build_completion_items(doc, 0, len("COMPONENT s = Sou"))
+    doc = "TRACE\nCOMPONENT s = Sou\n"
+    items = build_completion_items(doc, 1, len("COMPONENT s = Sou"))
     item = next(it for it in items if it["label"] == "Source_simple")
     assert item["insertText"].startswith("Source_simple(\n")
     assert "COMPONENT" not in item["insertText"]
 
 
 def test_snippet_after_component_keyword_inserts_name_placeholder_and_type():
-    doc = "SPLIT 10 COMPONENT Sour\n"
-    items = build_completion_items(doc, 0, len("SPLIT 10 COMPONENT Sour"))
+    doc = "TRACE\nSPLIT 10 COMPONENT Sour\n"
+    items = build_completion_items(doc, 1, len("SPLIT 10 COMPONENT Sour"))
     item = next(it for it in items if it["label"] == "Source_simple")
     assert item["insertText"].startswith("$0 = Source_simple(\n")
 
 
 def test_snippet_on_empty_line_inserts_full_component_block():
-    items = build_completion_items("Sou\n", 0, 3)
+    items = build_completion_items("TRACE\nSou\n", 1, 3)
     item = next(it for it in items if it["label"] == "Source_simple")
     assert item["insertText"].startswith("COMPONENT $0 = Source_simple(\n")
 
 
 def test_fuzzy_filter_ignores_case():
-    doc = "COMPONENT a = arm"
-    assert build_completion_items(doc, 0, len(doc))[0]["label"] == "Arm"
-    doc = "COMPONENT a = s"
-    assert build_completion_items(doc, 0, len(doc))[0]["label"].startswith("S")
+    doc = "TRACE\nCOMPONENT a = arm"
+    assert build_completion_items(doc, 1, len("COMPONENT a = arm"))[0]["label"] == "Arm"
+    doc = "TRACE\nCOMPONENT a = s"
+    assert build_completion_items(doc, 1, len("COMPONENT a = s"))[0]["label"].startswith("S")
 
 
 def test_no_items_after_non_component_paren():
@@ -169,7 +169,7 @@ def test_cursor_column_counts_client_code_units():
 
 
 def test_snippet_after_component_head_split_over_lines_inserts_only_the_type():
-    for doc in ("COMPONENT s\n= Sou", "COMPONENT s =\n  Sou", "COMPONENT s = /* note */\nSou"):
+    for doc in ("TRACE\nCOMPONENT s\n= Sou", "TRACE\nCOMPONENT s =\n  Sou", "TRACE\nCOMPONENT s = /* note */\nSou"):
         lines = doc.split("\n")
         items = build_completion_items(doc, len(lines) - 1, len(lines[-1]))
         item = next(it for it in items if it["label"] == "Source_simple")
@@ -177,5 +177,12 @@ def test_snippet_after_component_head_split_over_lines_inserts_only_the_type():
 
 
 def test_every_bundled_component_gets_a_snippet():
-    snippets = {it["label"] for it in build_completion_items("", 0, 0) if "insertText" in it}
+    snippets = {it["label"] for it in build_completion_items("TRACE\n", 1, 0) if "insertText" in it}
     assert snippets == {name for name, spec in get_components().items() if isinstance(spec, dict)}
+
+
+def test_component_snippets_only_inside_trace():
+    doc = "DEFINE INSTRUMENT t(L=1)\nDECLARE\n%{\n  double w;\n%}\nINITIALIZE\n%{\nS\n%}\nTRACE\nS\nFINALLY\n%{\nS\n%}\nEND\n"
+    for line, in_trace in ((7, False), (10, True), (13, False)):
+        snippets = [it for it in build_completion_items(doc, line, 1) if "insertText" in it]
+        assert bool(snippets) == in_trace, line
