@@ -8,13 +8,42 @@ from mcstas_ls.data import get_components
 from mcstas_ls.hover import build_component_hover_markdown, find_hovered_component, hover
 
 
-def test_find_hovered_component_matches_cursor_over_the_type_name():
-    doc = "COMPONENT src = Arm(\n)\nAT (0,0,0) RELATIVE PREVIOUS\n"
-    # "Arm" spans columns [16, 19) on line 0.
-    assert find_hovered_component(doc, 0, 16) == "Arm"
-    assert find_hovered_component(doc, 0, 19) == "Arm"
-    assert find_hovered_component(doc, 0, 15) is None  # just before the token
-    assert find_hovered_component(doc, 0, 20) is None  # just after the token
+BLOCKS = """DEFINE INSTRUMENT t(L=1)
+TRACE
+COMPONENT src = Source_simple(
+    radius = 0.1, // beam size
+    dist = L)
+AT (0,0,0) RELATIVE PREVIOUS
+
+SPLIT 10 COMPONENT s = Slit(xwidth = 0.01)
+WHEN (L > 0) AT (0,0,1) RELATIVE src
+ROTATED (0,0,0) RELATIVE src
+EXTEND %{
+  double x = 1;
+%}
+END
+"""
+
+
+def _at(doc, needle):
+    """(line, character) of the first character of `needle` in `doc`."""
+    before = doc[: doc.index(needle)]
+    return before.count("\n"), len(before) - before.rfind("\n") - 1
+
+
+def test_find_hovered_component_matches_anywhere_in_the_block():
+    for needle in ("COMPONENT src", "src =", "Source_simple(", "radius", "0.1,", "beam size", "dist", "AT (0", "PREVIOUS"):
+        assert find_hovered_component(BLOCKS, *_at(BLOCKS, needle)) == "Source_simple", needle
+    for needle in ("SPLIT", "10 COMP", "Slit", "xwidth", "WHEN", "L > 0", "ROTATED", "RELATIVE src\nEXTEND", "EXTEND", "double x", "%}"):
+        assert find_hovered_component(BLOCKS, *_at(BLOCKS, needle)) == "Slit", needle
+
+
+def test_find_hovered_component_ignores_whitespace_and_text_outside_blocks():
+    for needle in ("DEFINE", "TRACE", "END\n"):
+        assert find_hovered_component(BLOCKS, *_at(BLOCKS, needle)) is None, needle
+    line, character = _at(BLOCKS, "    radius")
+    assert find_hovered_component(BLOCKS, line, character) is None
+    assert find_hovered_component(BLOCKS, *_at(BLOCKS, "\nSPLIT")) is None
 
 
 def test_find_hovered_component_ignores_non_component_lines():
@@ -25,8 +54,19 @@ def test_find_hovered_component_ignores_non_component_lines():
 def test_find_hovered_component_allows_keyword_prefixes():
     for prefix in ("SPLIT ", "SPLIT 10 ", "SPLIT 2*n ", "REMOVABLE ", "CPU ", "REMOVABLE CPU SPLIT 5 "):
         doc = prefix + "COMPONENT a = Arm()\n"
-        col = doc.index("Arm")
-        assert find_hovered_component(doc, 0, col) == "Arm", prefix
+        for col in (0, doc.index("Arm")):
+            assert find_hovered_component(doc, 0, col) == "Arm", prefix
+
+
+def test_find_hovered_component_with_head_split_over_lines():
+    doc = "COMPONENT a\n  = Arm()\n"
+    assert find_hovered_component(doc, 0, 0) == "Arm"
+    assert find_hovered_component(doc, 1, 4) == "Arm"
+
+
+def test_find_hovered_component_skips_an_unfinished_head():
+    doc = "COMPONENT a = Arm()\nAT (0,0,0) ABSOLUTE\nCOMPONENT b = \n"
+    assert find_hovered_component(doc, 2, 0) is None
 
 
 def test_find_hovered_component_returns_none_for_out_of_range_line():
@@ -85,11 +125,11 @@ def test_find_hovered_component_uses_lsp_lines_and_client_units():
     # Form feed is not an LSP line break; CR alone is
     doc = "x\x0cy\rCOMPONENT a = Arm()"
     assert find_hovered_component(doc, 1, doc.index("Arm") - doc.index("C")) == "Arm"
-    # U+1D44E is one character but 2 UTF-16 units: "Arm" ends at code point 18, UTF-16 unit 19
-    doc = "COMPONENT a\U0001D44E = Arm()"
+    # U+1D44E is one character but 2 UTF-16 units: UTF-16 unit 20 is the space at code point 19
+    doc = "COMPONENT a\U0001D44E = Arm( )"
     utf16 = lambda ch: 2 if ord(ch) > 0xFFFF else 1
-    assert find_hovered_component(doc, 0, 19, utf16) == "Arm"
-    assert find_hovered_component(doc, 0, 19) is None
+    assert find_hovered_component(doc, 0, 20, utf16) is None
+    assert find_hovered_component(doc, 0, 20) == "Arm"
 
 
 def test_hover_lists_parameters_whose_units_and_comments_are_missing_from_the_data():
