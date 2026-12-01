@@ -20,9 +20,6 @@ _KEYWORDS = {
     "bool", "auto", "register", "extern", "static",
 }
 
-_CODE, _SL_COMMENT, _ML_COMMENT, _SQUOTE, _DQUOTE = range(5)
-
-
 def line_span(content: str, line: int) -> tuple[int, int]:
     """Start and end offsets of LSP line `line`. Lines end at \\n, \\r\\n or \\r;
     past the last line, the empty span at the end of `content`.
@@ -64,65 +61,33 @@ def paren_contents(s: str, start: int) -> str:
 
 @lru_cache(maxsize=4)
 def strip_comments_and_strings(src: str) -> str:
-    """Remove //... and /* ... */ comments and neutralize string/char literals
-    so that delimiters inside them don't affect top-level splitting.
+    """Blank out //... and /* ... */ comments and string/char literals with
+    spaces (newlines kept), so that delimiters inside them don't affect
+    top-level splitting and offsets still match `src`.
     """
-    out: list[str] = []
+    out = list(src)
     i = 0
     n = len(src)
-    mode = _CODE
     while i < n:
         c = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-
-        if mode == _CODE:
-            if c == "/" and nxt == "/":
-                mode = _SL_COMMENT
-                i += 2
-                continue
-            if c == "/" and nxt == "*":
-                mode = _ML_COMMENT
-                i += 2
-                continue
-            if c == "'":
-                mode = _SQUOTE
-                out.append(" ")
-                i += 1
-                continue
-            if c == '"':
-                mode = _DQUOTE
-                out.append(" ")
-                i += 1
-                continue
-            out.append(c)
+        if src.startswith("//", i):
+            end = src.find("\n", i)
+            end = n if end < 0 else end
+        elif src.startswith("/*", i):
+            end = src.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+        elif c in "'\"":
+            end = i + 1
+            while end < n and src[end] != c:
+                end += 2 if src[end] == "\\" else 1
+            end = min(end + 1, n)
+        else:
             i += 1
-        elif mode == _SL_COMMENT:
-            if c == "\n":
-                mode = _CODE
-                out.append("\n")
-            i += 1
-        elif mode == _ML_COMMENT:
-            if c == "*" and nxt == "/":
-                mode = _CODE
-                i += 2
-            else:
-                i += 1
-        elif mode == _SQUOTE:
-            if c == "\\":
-                i += 2
-            elif c == "'":
-                mode = _CODE
-                i += 1
-            else:
-                i += 1
-        elif mode == _DQUOTE:
-            if c == "\\":
-                i += 2
-            elif c == '"':
-                mode = _CODE
-                i += 1
-            else:
-                i += 1
+            continue
+        for j in range(i, end):
+            if out[j] != "\n":
+                out[j] = " "
+        i = end
     return "".join(out)
 
 

@@ -1,7 +1,8 @@
 """Hover support, ported from server/src/methods/textDocument/hover.ts.
 
-Matches a `COMPONENT ... = Name` pattern on the current line and, if the
-cursor is over `Name`, renders a Markdown hover from the component's
+If the cursor is anywhere in a component block -- from its `REMOVABLE`,
+`CPU`, `SPLIT` or `COMPONENT` keyword up to the next block or `FINALLY`,
+`SAVE` or `END` -- renders a Markdown hover from that component's
 parameters/types/units/defaults.
 """
 
@@ -15,12 +16,13 @@ from typing import Any, Callable
 from lsprotocol import types as lsp
 
 from .data import get_components
-from .parse_helpers import column, line_span
+from .parse_helpers import column, line_span, strip_comments_and_strings
 
 # [REMOVABLE] [CPU] [SPLIT [n]] COMPONENT name = Type
-_COMPONENT_PATTERN = re.compile(
-    r"^[\t ]*(?:REMOVABLE\s+)?(?:CPU\s+)?(?:SPLIT\b.*?\s)?(COMPONENT)\s+(?:[A-Za-z_]\w*)?\s*=\s*([A-Za-z_]\w*)"
+_BLOCK_HEAD_RE = re.compile(
+    r"\b(?:(?:REMOVABLE|CPU)\s+)*(?:SPLIT\b[^\n=]*?\s)?COMPONENT\s+(?:[A-Za-z_]\w*)?\s*=\s*([A-Za-z_]\w*)"
 )
+_BLOCK_END_RE = re.compile(r"\b(?:REMOVABLE|CPU|SPLIT|COMPONENT|FINALLY|SAVE|END)\b")
 _MD_ESCAPE = re.compile(r"([\\`*_}\[#+\-!.])")
 
 
@@ -85,25 +87,27 @@ def build_component_hover_markdown(
 def find_hovered_component(
     text: str, line: int, character: int, num_units: Callable[[str], int] = lambda ch: 1
 ) -> str | None:
-    """Return the component name under the cursor, if the cursor sits on a
-    `COMPONENT ... = Name` line's `Name` token; None otherwise.
+    """Return the type of the component block the cursor is in, or None when
+    the cursor is on whitespace or outside every component block.
     `num_units` counts the client's position code units per character.
     """
     line_start, line_end = line_span(text, line)
-    line_text = text[line_start:line_end]
-    character = column(line_text, character, num_units)
-
-    match = _COMPONENT_PATTERN.match(line_text)
-    if not match:
+    offset = line_start + column(text[line_start:line_end], character, num_units)
+    if offset >= len(text) or text[offset].isspace():
         return None
 
-    value_name = match.group(2)
-    start_char = match.start() + match.group(0).rfind(value_name)
-    end_char = start_char + len(value_name)
-    if not (start_char <= character <= end_char):
+    clean = strip_comments_and_strings(text)
+    head = None
+    for m in _BLOCK_HEAD_RE.finditer(clean):
+        if m.start() > offset:
+            break
+        head = m
+    if head is None:
         return None
-
-    return value_name
+    block_end = _BLOCK_END_RE.search(clean, head.end())
+    if block_end and block_end.start() <= offset:
+        return None
+    return head.group(1)
 
 
 def hover(ls, params: lsp.HoverParams) -> lsp.Hover | None:
