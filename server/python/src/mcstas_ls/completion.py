@@ -17,15 +17,18 @@ and cutoffs will differ in the margins even though both approaches are
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 from lsprotocol import types as lsp
 from rapidfuzz import fuzz, utils
 
 from .data import get_components
 from .parse_helpers import (
+    column,
     extract_identifier_from_declarator,
+    line_span,
     looks_like_function_prototype,
+    paren_contents,
     remove_top_level_initializer,
     split_top_level_by,
     strip_comments_and_strings,
@@ -42,8 +45,9 @@ _BASE_SUGGESTIONS: list[dict[str, Any]] = [
     {"label": "PREVIOUS", "detail": "keyword", "documentation": "Use the previous component as the reference coordinate system"},
 ]
 
-_DEFINE_INSTRUMENT_RE = re.compile(r"DEFINE INSTRUMENT.*?\((.*?)\)", re.DOTALL)
-_DECLARE_BLOCK_RE = re.compile(r"DECLARE\s*%\{(.*?)%\}", re.DOTALL)
+_DEFINE_INSTRUMENT_RE = re.compile(r"\bDEFINE\s+INSTRUMENT\s+\w+\s*\(")
+_DECLARE_BLOCK_RE = re.compile(r"\bDECLARE\s*%\{(.*?)%\}", re.DOTALL)
+_TYPEDEF_RE = re.compile(r"\btypedef\b")
 _PREPROCESSOR_RE = re.compile(r"^\s*#")
 _VOID_ONLY_RE = re.compile(r"^\s*\bvoid\b\s*$")
 _COMPONENT_HEAD_RE = re.compile(r"COMPONENT\s+[A-Za-z_]\w*\s*=\s*([A-Za-z_]\w*)\s*$")
@@ -54,9 +58,9 @@ _TYPED_COMPONENT_KEYWORD_RE = re.compile(r"\bCOMPONENT\s+\w*$")
 
 def get_input_parameters(content: str) -> list[str]:
     params: list[str] = []
-    for m in _DEFINE_INSTRUMENT_RE.finditer(content):
-        clean = strip_comments_and_strings(m.group(1))
-        for piece in split_top_level_by(clean, ","):
+    clean = strip_comments_and_strings(content)
+    for m in _DEFINE_INSTRUMENT_RE.finditer(clean):
+        for piece in split_top_level_by(paren_contents(clean, m.end()), ","):
             p = piece.strip()
             if not p or p == "..." or _VOID_ONLY_RE.match(p):
                 continue
@@ -71,17 +75,17 @@ def get_input_parameters(content: str) -> list[str]:
 
 def get_declared_variables(content: str) -> list[str]:
     variables: list[str] = []
-    for m in _DECLARE_BLOCK_RE.finditer(content):
-        clean = strip_comments_and_strings(m.group(1))
-        for raw_stmt in split_top_level_by(clean, ";"):
+    for m in _DECLARE_BLOCK_RE.finditer(strip_comments_and_strings(content)):
+        for raw_stmt in split_top_level_by(m.group(1), ";"):
             stmt = raw_stmt.strip()
             if not stmt:
                 continue
             if _PREPROCESSOR_RE.match(stmt):
                 continue
-            if "typedef" in stmt:
+            if _TYPEDEF_RE.search(stmt):
                 continue
-            if "{" in stmt:
+            # Braces outside an initializer mean a struct/union/enum body
+            if "{" in remove_top_level_initializer(stmt):
                 continue
             if looks_like_function_prototype(stmt):
                 continue
@@ -114,12 +118,6 @@ def get_component_context(content: str, offset: int) -> tuple[bool, str | None]:
     return False, None
 
 
-def _offset_at(content: str, line: int, character: int) -> int:
-    lines = content.split("\n")
-    offset = sum(len(lines[i]) + 1 for i in range(min(line, len(lines))))
-    return offset + character
-
-
 def _extract_prefix(line_until_cursor: str) -> str:
     # Equivalent to the TS `lineUntilCursor.replace(/.*\W(.*?)/, "$1")`:
     # that pattern, run through backtracking, ends up matching everything up
@@ -130,52 +128,45 @@ def _extract_prefix(line_until_cursor: str) -> str:
     return match.group(1) if match else line_until_cursor
 
 
-def _snippet_head(line_until_cursor: str) -> str:
-    """Return the part of `COMPONENT $0 = ` that the line does not already have."""
-    if _TYPED_COMPONENT_HEAD_RE.search(line_until_cursor):
+def _snippet_head(before_cursor: str) -> str:
+    """Return the part of `COMPONENT $0 = ` that the comment-stripped text
+    before the cursor does not already end with (it may span lines).
+    """
+    if _TYPED_COMPONENT_HEAD_RE.search(before_cursor):
         return ""
-    if _TYPED_COMPONENT_KEYWORD_RE.search(line_until_cursor):
+    if _TYPED_COMPONENT_KEYWORD_RE.search(before_cursor):
         return "$0 = "
     return "COMPONENT $0 = "
 
 
 def _component_snippet_item(key: str, spec: dict[str, Any], head: str = "COMPONENT $0 = ") -> dict[str, Any]:
-    try:
-        category = spec["category"]
-        highlight = f"{key} From Category: {category}"
-        param_missing_default = False
-        insert_lines = [f"{head}{key}(\n"]
+    param_missing_default = False
+    insert_lines = [f"{head}{key}(\n"]
 
-        doc_lines = []
-        for name in spec["parameter_names"]:
-            ptype = spec["parameter_types"][name]
-            unit = spec["parameter_units"][name]
-            default_val = spec["parameter_defaults"][name]
-            if default_val is None:
-                insert_lines.append(f"    {name} = ,\n")
-                param_missing_default = True
-            comment = spec["parameter_comments"][name]
-            doc_lines.append(f"{ptype} {name} [{unit}] = {default_val} | {comment} \n\n")
+    doc_lines = []
+    for name in spec["parameter_names"]:
+        ptype = spec["parameter_types"][name]
+        unit = spec["parameter_units"][name]
+        default_val = spec["parameter_defaults"].get(name)
+        if default_val is None:
+            insert_lines.append(f"    {name} = ,\n")
+            param_missing_default = True
+        comment = spec["parameter_comments"][name]
+        doc_lines.append(f"{ptype} {name} [{unit}] = {default_val} | {comment} \n\n")
 
-        insert_text = "".join(insert_lines)
-        if param_missing_default:
-            insert_text = insert_text[:-2]
-        insert_text += "\n)\nAT (0,0,0) RELATIVE PREVIOUS\n"
+    insert_text = "".join(insert_lines)
+    if param_missing_default:
+        insert_text = insert_text[:-2]
+    insert_text += "\n)\nAT (0,0,0) RELATIVE PREVIOUS\n"
 
-        return {
-            "label": key,
-            "detail": highlight,
-            "documentation": "".join(doc_lines),
-            "insertText": insert_text,
-            "insertTextFormat": lsp.InsertTextFormat.Snippet,
-            "kind": lsp.CompletionItemKind.Snippet,
-        }
-    except (KeyError, TypeError):
-        return {
-            "label": key,
-            "detail": "McStas Component. Parsing unsuccessfull",
-            "documentation": "Missing documentation for now",
-        }
+    return {
+        "label": key,
+        "detail": f"{key} From Category: {spec['category']}",
+        "documentation": "".join(doc_lines),
+        "insertText": insert_text,
+        "insertTextFormat": lsp.InsertTextFormat.Snippet,
+        "kind": lsp.CompletionItemKind.Snippet,
+    }
 
 
 def _dedupe_by_label(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -217,20 +208,24 @@ def _fuzzy_filter(items: list[dict[str, Any]], query: str, limit: int = 500) -> 
     return out
 
 
-def build_completion_items(content: str, line: int, character: int) -> list[dict[str, Any]]:
+def build_completion_items(
+    content: str, line: int, character: int, num_units: Callable[[str], int] = lambda ch: 1
+) -> list[dict[str, Any]]:
     """Pure logic behind the `completion` feature handler: build the ranked
     completion item list for `content` at the given cursor position, without
     touching pygls/lsprotocol types directly (keeps this unit-testable).
+    `num_units` counts the client's position code units per character.
     """
-    lines = content.split("\n")
-    current_line = lines[line] if 0 <= line < len(lines) else ""
-    line_until_cursor = current_line[:character]
+    line_start, line_end = line_span(content, line)
+    line_text = content[line_start:line_end]
+    col = column(line_text, character, num_units)
+    line_until_cursor = line_text[:col]
     current_prefix = _extract_prefix(line_until_cursor)
 
     declared_variables = get_declared_variables(content)
     input_parameters = get_input_parameters(content)
 
-    offset = _offset_at(content, line, character)
+    offset = line_start + col
     in_component_block, component_type = get_component_context(content, offset)
     # Only a component's "(" opens a list: nothing useful follows "AT (" or a C call's "("
     if not in_component_block and line_until_cursor.endswith("("):
@@ -252,20 +247,22 @@ def build_completion_items(content: str, line: int, character: int) -> list[dict
             {
                 "label": name,
                 "detail": f"{name} is a parameter for {component_type}",
-                "documentation": spec.get("parameter_comments", {}).get(name, ""),
+                "documentation": spec["parameter_comments"][name],
                 "kind": lsp.CompletionItemKind.Property,
             }
-            for name in spec.get("parameter_names", [])
+            for name in spec["parameter_names"]
         ]
     elif in_component_block:
         # A parameter value, or a component without data: the instrument's variables
         aggregated = variables
     else:
-        head = _snippet_head(line_until_cursor)
+        head = _snippet_head(strip_comments_and_strings(content[:offset]))
         aggregated = list(_BASE_SUGGESTIONS)
         for key, comp in components.items():
-            if comp is not None:
+            if isinstance(comp, dict):
                 aggregated.append(_component_snippet_item(key, comp, head))
+            else:
+                aggregated.append({"label": key, "detail": "McStas component", "documentation": comp})
         aggregated += variables
 
     items = _dedupe_by_label(aggregated)
@@ -314,5 +311,7 @@ def completion(ls, params: lsp.CompletionParams) -> lsp.CompletionList | None:
     if not content:
         return None
 
-    items = build_completion_items(content, params.position.line, params.position.character)
+    items = build_completion_items(
+        content, params.position.line, params.position.character, document.position_codec.client_num_units
+    )
     return lsp.CompletionList(is_incomplete=True, items=[_to_completion_item(it) for it in items])

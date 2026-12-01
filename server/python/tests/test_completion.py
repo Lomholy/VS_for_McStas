@@ -133,3 +133,49 @@ def test_parameter_value_position_offers_instrument_variables():
     line = "COMPONENT s = Source_simple(radius = "
     doc = PARAM_DOC.replace(PARAM_DOC.split("\n")[6], line)
     assert {it["label"] for it in build_completion_items(doc, 6, len(line))} == {"w", "L"}
+
+
+def test_get_input_parameters_reads_the_whole_balanced_parameter_list():
+    src = 'DEFINE  INSTRUMENT t(double a=sin(1), string f="x)y", double b=2)\n'
+    assert get_input_parameters(src) == ["a", "f", "b"]
+
+
+def test_get_input_parameters_ignores_commented_out_definitions():
+    src = "// DEFINE INSTRUMENT old(double z)\nDEFINE INSTRUMENT t(double a)\n"
+    assert get_input_parameters(src) == ["a"]
+
+
+def test_get_declared_variables_keeps_brace_initializers_and_typedef_lookalikes():
+    src = "DECLARE %{ double arr[2] = {1, 2}; int my_typedef_n; struct { int a; } s; typedef int T; %}"
+    assert get_declared_variables(src) == ["arr", "my_typedef_n"]
+
+
+def test_get_declared_variables_ignores_block_end_inside_strings_and_comments():
+    src = 'DECLARE %{ char *s = "%}"; /* %} */ double x; %}'
+    assert get_declared_variables(src) == ["s", "x"]
+
+
+def test_cursor_past_end_of_line_is_clamped_to_the_line():
+    doc = "COMPONENT s = Slit(\n)\n"
+    labels = [it["label"] for it in build_completion_items(doc, 0, 99)]
+    assert labels == get_components()["Slit"]["parameter_names"]
+
+
+def test_cursor_column_counts_client_code_units():
+    # U+1D44E is one character but 2 UTF-16 units, so UTF-16 column 25 is right after "xw"
+    doc = "COMPONENT s = Slit(\U0001D44E, xw, y"
+    utf16 = lambda ch: 2 if ord(ch) > 0xFFFF else 1
+    assert build_completion_items(doc, 0, 25, utf16)[0]["label"] == "xwidth"
+
+
+def test_snippet_after_component_head_split_over_lines_inserts_only_the_type():
+    for doc in ("COMPONENT s\n= Sou", "COMPONENT s =\n  Sou", "COMPONENT s = /* note */\nSou"):
+        lines = doc.split("\n")
+        items = build_completion_items(doc, len(lines) - 1, len(lines[-1]))
+        item = next(it for it in items if it["label"] == "Source_simple")
+        assert item["insertText"].startswith("Source_simple(\n"), doc
+
+
+def test_every_bundled_component_gets_a_snippet():
+    snippets = {it["label"] for it in build_completion_items("", 0, 0) if "insertText" in it}
+    assert snippets == {name for name, spec in get_components().items() if isinstance(spec, dict)}

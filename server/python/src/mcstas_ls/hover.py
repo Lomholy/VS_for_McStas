@@ -10,15 +10,16 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any
+from typing import Any, Callable
 
 from lsprotocol import types as lsp
 
 from .data import get_components
+from .parse_helpers import column, line_span
 
 # [REMOVABLE] [CPU] [SPLIT [n]] COMPONENT name = Type
 _COMPONENT_PATTERN = re.compile(
-    r"^[\t ]*(?:REMOVABLE\s+)?(?:CPU\s+)?(?:SPLIT\b.*?\s)?(COMPONENT)\s+(?:[A-Za-z_]\w*)*\s*=\s*([A-Za-z_]\w*)"
+    r"^[\t ]*(?:REMOVABLE\s+)?(?:CPU\s+)?(?:SPLIT\b.*?\s)?(COMPONENT)\s+(?:[A-Za-z_]\w*)?\s*=\s*([A-Za-z_]\w*)"
 )
 _MD_ESCAPE = re.compile(r"([\\`*_}\[#+\-!.])")
 
@@ -57,15 +58,12 @@ def build_component_hover_markdown(
         "**Parameters**",
     ]
 
-    defaults = spec.get("parameter_defaults", {}) or {}
-    types = spec.get("parameter_types", {}) or {}
-    comments = spec.get("parameter_comments", {}) or {}
-    units = spec.get("parameter_units", {}) or {}
+    defaults = spec["parameter_defaults"]
 
-    for pname in spec.get("parameter_names", []):
-        ptype = types.get(pname, "unknown")
-        comment = comments.get(pname, "")
-        unit = units.get(pname) if include_units else None
+    for pname in spec["parameter_names"]:
+        ptype = spec["parameter_types"][pname]
+        comment = spec["parameter_comments"][pname]
+        unit = spec["parameter_units"][pname] if include_units else None
         # A parameter's default may legitimately be JSON null, distinct from
         # the parameter having no default entry at all -- mirrors the TS
         # `def !== undefined` check, which is true for an explicit null.
@@ -84,14 +82,16 @@ def build_component_hover_markdown(
     return lsp.Hover(contents=lsp.MarkupContent(kind=lsp.MarkupKind.Markdown, value="\n".join(lines)))
 
 
-def find_hovered_component(text: str, line: int, character: int) -> str | None:
+def find_hovered_component(
+    text: str, line: int, character: int, num_units: Callable[[str], int] = lambda ch: 1
+) -> str | None:
     """Return the component name under the cursor, if the cursor sits on a
     `COMPONENT ... = Name` line's `Name` token; None otherwise.
+    `num_units` counts the client's position code units per character.
     """
-    lines = text.splitlines()
-    if line < 0 or line >= len(lines):
-        return None
-    line_text = lines[line]
+    line_start, line_end = line_span(text, line)
+    line_text = text[line_start:line_end]
+    character = column(line_text, character, num_units)
 
     match = _COMPONENT_PATTERN.match(line_text)
     if not match:
@@ -112,7 +112,9 @@ def hover(ls, params: lsp.HoverParams) -> lsp.Hover | None:
     if not text:
         return None
 
-    value_name = find_hovered_component(text, params.position.line, params.position.character)
+    value_name = find_hovered_component(
+        text, params.position.line, params.position.character, document.position_codec.client_num_units
+    )
     if value_name is None:
         return None
 

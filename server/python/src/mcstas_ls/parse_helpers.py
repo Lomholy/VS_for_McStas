@@ -7,9 +7,12 @@ from the TypeScript character-scanner implementation.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
+from typing import Callable
 
 _IDENT_CHAR = re.compile(r"[A-Za-z0-9_]")
 _ATTRIBUTE_RE = re.compile(r"__attribute__\s*\(\s*\([^)]+\)\s*\)")
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 
 _KEYWORDS = {
     "const", "volatile", "unsigned", "signed", "short", "long", "struct",
@@ -20,6 +23,46 @@ _KEYWORDS = {
 _CODE, _SL_COMMENT, _ML_COMMENT, _SQUOTE, _DQUOTE = range(5)
 
 
+def line_span(content: str, line: int) -> tuple[int, int]:
+    """Start and end offsets of LSP line `line`. Lines end at \\n, \\r\\n or \\r;
+    past the last line, the empty span at the end of `content`.
+    """
+    start = 0
+    for _ in range(line):
+        m = _LINE_BREAK_RE.search(content, start)
+        if m is None:
+            return len(content), len(content)
+        start = m.end()
+    m = _LINE_BREAK_RE.search(content, start)
+    return start, m.start() if m else len(content)
+
+
+def column(line_text: str, character: int, num_units: Callable[[str], int] = lambda ch: 1) -> int:
+    """Index into `line_text` of an LSP `character`, which counts the client's
+    code units (`num_units` per char), clamped to the end of the line.
+    """
+    units = 0
+    for i, ch in enumerate(line_text):
+        if units >= character:
+            return i
+        units += num_units(ch)
+    return len(line_text)
+
+
+def paren_contents(s: str, start: int) -> str:
+    """Text from `start` up to the ")" that closes an already opened "("."""
+    depth = 0
+    for i in range(start, len(s)):
+        if s[i] == "(":
+            depth += 1
+        elif s[i] == ")":
+            if depth == 0:
+                return s[start:i]
+            depth -= 1
+    return s[start:]
+
+
+@lru_cache(maxsize=4)
 def strip_comments_and_strings(src: str) -> str:
     """Remove //... and /* ... */ comments and neutralize string/char literals
     so that delimiters inside them don't affect top-level splitting.
